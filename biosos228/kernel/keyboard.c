@@ -1,0 +1,84 @@
+// keyboard.c — PS/2 клавиатура, scancode set 1, обработка 0xE0-префикса
+#include <stdint.h>
+#include "keyboard.h"
+
+#define KBUF 64
+
+static volatile char kbuf[KBUF];
+static volatile int  khead = 0, ktail = 0;
+static volatile int  ext   = 0;   // ожидаем второй байт после 0xE0
+
+static uint8_t inb(uint16_t p)
+{
+    uint8_t v;
+    __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p));
+    return v;
+}
+
+// scancode set 1 -> ASCII (только основная часть, без Shift/Caps — упрощение)
+static const char map[128] = {
+    0,   0,  '1','2','3','4','5','6','7','8','9','0','-','=', '\b',
+    '\t','q','w','e','r','t','y','u','i','o','p','[',']','\n',
+    0,   'a','s','d','f','g','h','j','k','l',';','\'','`',
+    0,   '\\','z','x','c','v','b','n','m',',','.','/', 0,'*',
+    0,   ' ', 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,   0,   0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,   0,   0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,   0,   0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+};
+
+static void kb_push(char c)
+{
+    int n = (khead + 1) % KBUF;
+    if (n == ktail) return;          // буфер полон — теряем символ
+    kbuf[khead] = c;
+    khead = n;
+}
+
+void keyboard_init(void)
+{
+    khead = ktail = 0;
+    ext = 0;
+    // Сбрасываем состояние контроллера: дочитываем всё, что накопилось
+    while (inb(0x64) & 0x01) (void)inb(0x60);
+}
+
+// Вызывается из IRQ1 (idt_asm.asm)
+void keyboard_handler(void)
+{
+    uint8_t sc = inb(0x60);
+
+    if (sc == 0xE0) { ext = 1; return; }        // префикс extended
+    if (sc & 0x80) { ext = 0; return; }         // break code — игнор
+
+    char c = 0;
+    if (ext) {
+        ext = 0;
+        switch (sc) {
+            case 0x48: c = KEY_UP;    break;
+            case 0x50: c = KEY_DOWN;  break;
+            case 0x4B: c = KEY_LEFT;  break;
+            case 0x4D: c = KEY_RIGHT; break;
+            default:   c = 0;         break;
+        }
+    } else {
+        c = map[sc & 0x7F];
+    }
+    if (c) kb_push(c);
+}
+
+int keyboard_tryget(void)
+{
+    if (ktail == khead) return -1;
+    char c = kbuf[ktail];
+    ktail = (ktail + 1) % KBUF;
+    return (unsigned char)c;
+}
+
+char keyboard_getchar(void)
+{
+    int c;
+    while ((c = keyboard_tryget()) < 0)
+        __asm__ volatile("hlt");
+    return (char)c;
+}
