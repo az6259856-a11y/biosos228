@@ -1,28 +1,82 @@
 @echo off
-rem build.bat - UltraZumerskayaOS build (Windows), LLVM toolchain
-rem Requires: nasm, clang, ld.lld, dd, mkfs.vfat (mtools или WSL)
-rem This script auto-detects tools in standard install locations.
+rem build.bat — сборка UltraZumerskayaOS (Windows)
+rem Использование:
+rem   build.bat           — авто-выбор тулчейна (llvm если есть, иначе gcc)
+rem   build.bat llvm      — принудительно LLVM (clang + ld.lld)
+rem   build.bat gcc       — принудительно GCC (MinGW-w64 i686)
+rem   build.bat clean     — удалить build\ и os.img
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-echo === UltraZumerskayaOS build (LLVM) ===
+if /i "%~1"=="clean" (
+    if exist build rmdir /s /q build
+    if exist os.img del os.img
+    if exist part.img del part.img
+    echo Cleaned.
+    exit /b 0
+)
+
+rem ============================================================
+rem Выбор тулчейна
+rem ============================================================
+set "TOOLCHAIN=%~1"
+if "%TOOLCHAIN%"=="" set "TOOLCHAIN=auto"
+
+if /i "%TOOLCHAIN%"=="auto" (
+    where clang >nul 2>nul
+    if not errorlevel 1 (
+        ld.lld --version >nul 2>nul
+        if not errorlevel 1 set "TOOLCHAIN=llvm"
+    )
+    if /i "%TOOLCHAIN%"=="auto" (
+        where gcc >nul 2>nul
+        if not errorlevel 1 set "TOOLCHAIN=gcc"
+    )
+    if /i "%TOOLCHAIN%"=="auto" (
+        echo [ERROR] Не найден ни LLVM (clang+ld.lld), ни GCC
+        echo   LLVM: https://releases.llvm.org
+        echo   GCC:  MinGW-w64 i686 toolchain
+        goto :fail
+    )
+)
+
+if /i not "%TOOLCHAIN%"=="llvm" if /i not "%TOOLCHAIN%"=="gcc" (
+    echo Неизвестный тулчейн '%TOOLCHAIN%'. Используй: llvm ^| gcc ^| auto
+    goto :fail
+)
+
+echo === UltraZumerskayaOS build (%TOOLCHAIN%) ===
 echo.
 
 rem ============================================================
 rem Auto-detect tool directories
 rem ============================================================
 
-rem --- LLVM (clang + ld.lld) ---
-set "LLVM_DIR="
-if exist "%ProgramFiles%\LLVM\bin\clang.exe"       set "LLVM_DIR=%ProgramFiles%\LLVM\bin"
-if not defined LLVM_DIR if exist "%ProgramFiles(x86)%\LLVM\bin\clang.exe" set "LLVM_DIR=%ProgramFiles(x86)%\LLVM\bin"
-if not defined LLVM_DIR if exist "%LOCALAPPDATA%\Programs\LLVM\bin\clang.exe" set "LLVM_DIR=%LOCALAPPDATA%\Programs\LLVM\bin"
-if not defined LLVM_DIR if exist "C:\LLVM\bin\clang.exe" set "LLVM_DIR=C:\LLVM\bin"
-if defined LLVM_DIR (
-    set "PATH=!LLVM_DIR!;!PATH!"
-    echo [info] LLVM found: !LLVM_DIR!
-) else (
-    echo [warn] LLVM not found in standard locations.
+rem --- LLVM ---
+if /i "%TOOLCHAIN%"=="llvm" (
+    set "LLVM_DIR="
+    if exist "%ProgramFiles%\LLVM\bin\clang.exe"       set "LLVM_DIR=%ProgramFiles%\LLVM\bin"
+    if not defined LLVM_DIR if exist "%ProgramFiles(x86)%\LLVM\bin\clang.exe" set "LLVM_DIR=%ProgramFiles(x86)%\LLVM\bin"
+    if not defined LLVM_DIR if exist "%LOCALAPPDATA%\Programs\LLVM\bin\clang.exe" set "LLVM_DIR=%LOCALAPPDATA%\Programs\LLVM\bin"
+    if not defined LLVM_DIR if exist "C:\LLVM\bin\clang.exe" set "LLVM_DIR=C:\LLVM\bin"
+    if defined LLVM_DIR (
+        set "PATH=!LLVM_DIR!;!PATH!"
+        echo [info] LLVM: !LLVM_DIR!
+    )
+)
+
+rem --- GCC (MinGW-w64) ---
+if /i "%TOOLCHAIN%"=="gcc" (
+    rem Ищем i686-w64-mingw32-gcc или обычный gcc с -m32
+    where i686-w64-mingw32-gcc >nul 2>nul
+    if not errorlevel 1 (
+        set "GCC_PREFIX=i686-w64-mingw32-"
+        echo [info] MinGW-w64 i686 found
+    ) else (
+        set "GCC_PREFIX="
+        where gcc >nul 2>nul
+        if not errorlevel 1 echo [info] gcc found (проверяем -m32...)
+    )
 )
 
 rem --- NASM ---
@@ -32,24 +86,20 @@ if not defined NASM_DIR if exist "%ProgramFiles(x86)%\NASM\nasm.exe" set "NASM_D
 if not defined NASM_DIR if exist "C:\NASM\nasm.exe" set "NASM_DIR=C:\NASM"
 if defined NASM_DIR (
     set "PATH=!NASM_DIR!;!PATH!"
-    echo [info] NASM found: !NASM_DIR!
-) else (
-    echo [warn] NASM not found in standard locations.
+    echo [info] NASM: !NASM_DIR!
 )
 
-rem --- dd (Git for Windows / UnxUtils) ---
+rem --- dd (Git for Windows) ---
 set "DD_DIR="
 if exist "%ProgramFiles%\Git\usr\bin\dd.exe"       set "DD_DIR=%ProgramFiles%\Git\usr\bin"
 if not defined DD_DIR if exist "%ProgramFiles(x86)%\Git\usr\bin\dd.exe" set "DD_DIR=%ProgramFiles(x86)%\Git\usr\bin"
 if not defined DD_DIR if exist "%LOCALAPPDATA%\Programs\Git\usr\bin\dd.exe" set "DD_DIR=%LOCALAPPDATA%\Programs\Git\usr\bin"
 if defined DD_DIR (
     set "PATH=!DD_DIR!;!PATH!"
-    echo [info] dd found: !DD_DIR!
-) else (
-    echo [warn] dd not found in standard locations.
+    echo [info] dd: !DD_DIR!
 )
 
-rem --- mkfs.vfat (mtools: mformat, или WSL) ---
+rem --- mkfs.vfat (опционально) ---
 set "MKFS_VFAT="
 where mkfs.vfat >nul 2>nul
 if not errorlevel 1 set "MKFS_VFAT=mkfs.vfat"
@@ -59,54 +109,73 @@ if not defined MKFS_VFAT (
 if not defined MKFS_VFAT (
     if exist "%ProgramFiles%\mtools\mkfs.vfat.exe" set "MKFS_VFAT=%ProgramFiles%\mtools\mkfs.vfat.exe"
 )
-if not defined MKFS_VFAT (
-    echo [warn] mkfs.vfat not found. Install mtools or use WSL for image step.
-)
 echo.
 
 rem ============================================================
-rem Dependency check
+rem Проверка зависимостей
 rem ============================================================
-
 set "MISSING=0"
 
 where nasm >nul 2>nul
 if errorlevel 1 ( echo [ERROR] nasm not found & set "MISSING=1" )
 
-where clang >nul 2>nul
-if errorlevel 1 ( echo [ERROR] clang not found & set "MISSING=1" )
-
-ld.lld --version >nul 2>nul
-if errorlevel 1 ( echo [ERROR] ld.lld not found & set "MISSING=1" )
+if /i "%TOOLCHAIN%"=="llvm" (
+    where clang >nul 2>nul
+    if errorlevel 1 ( echo [ERROR] clang not found & set "MISSING=1" )
+    ld.lld --version >nul 2>nul
+    if errorlevel 1 ( echo [ERROR] ld.lld not found & set "MISSING=1" )
+) else (
+    if defined GCC_PREFIX (
+        %GCC_PREFIX%gcc --version >nul 2>nul
+        if errorlevel 1 ( echo [ERROR] %GCC_PREFIX%gcc not found & set "MISSING=1" )
+    ) else (
+        where gcc >nul 2>nul
+        if errorlevel 1 ( echo [ERROR] gcc not found & set "MISSING=1" )
+    )
+    where ld >nul 2>nul
+    if errorlevel 1 ( echo [ERROR] ld not found & set "MISSING=1" )
+)
 
 where dd >nul 2>nul
 if errorlevel 1 ( echo [ERROR] dd not found & set "MISSING=1" )
 
 if "%MISSING%"=="1" (
     echo.
-    echo Install missing dependencies:
-    echo   nasm:  https://nasm.us   ^(default: C:\Program Files\NASM^)
-    echo   llvm:  https://releases.llvm.org   ^(default: C:\Program Files\LLVM^)
-    echo   dd:    from Git for Windows   ^(usr\bin\dd.exe^)
-    echo   mkfs.vfat: mtools, или собери образ в WSL
-    echo.
+    echo Установи недостающее:
+    echo   nasm:  https://nasm.us
+    echo   llvm:  https://releases.llvm.org  ^(или GCC: MinGW-w64 i686^)
+    echo   dd:    Git for Windows ^(usr\bin\dd.exe^)
     goto :fail
 )
 
-rem --- clang supports i386-elf? ---
-echo int main(void){return 0;}> "%TEMP%\uzos_llvm_test.c"
-clang --target=i386-elf -ffreestanding -c "%TEMP%\uzos_llvm_test.c" -o "%TEMP%\uzos_llvm_test.o" >nul 2>nul
-if errorlevel 1 (
-    echo [ERROR] clang does not support --target=i386-elf
-    del "%TEMP%\uzos_llvm_test.*" >nul 2>nul
-    goto :fail
+rem --- проверка, что компилятор умеет i386 freestanding ---
+if /i "%TOOLCHAIN%"=="llvm" (
+    echo int main(void){return 0;}> "%TEMP%\uzos_cc_test.c"
+    clang --target=i386-elf -ffreestanding -c "%TEMP%\uzos_cc_test.c" -o "%TEMP%\uzos_cc_test.o" >nul 2>nul
+    if errorlevel 1 (
+        echo [ERROR] clang не поддерживает --target=i386-elf
+        del "%TEMP%\uzos_cc_test.*" >nul 2>nul
+        goto :fail
+    )
+) else (
+    echo int main(void){return 0;}> "%TEMP%\uzos_cc_test.c"
+    if defined GCC_PREFIX (
+        %GCC_PREFIX%gcc -ffreestanding -c "%TEMP%\uzos_cc_test.c" -o "%TEMP%\uzos_cc_test.o" >nul 2>nul
+    ) else (
+        gcc -m32 -ffreestanding -c "%TEMP%\uzos_cc_test.c" -o "%TEMP%\uzos_cc_test.o" >nul 2>nul
+    )
+    if errorlevel 1 (
+        echo [ERROR] gcc не поддерживает нужную цель (нужен MinGW-w64 i686 или -m32)
+        del "%TEMP%\uzos_cc_test.*" >nul 2>nul
+        goto :fail
+    )
 )
-del "%TEMP%\uzos_llvm_test.*" >nul 2>nul
+del "%TEMP%\uzos_cc_test.*" >nul 2>nul
 
 if not exist build mkdir build
 
 rem ============================================================
-rem 1. boot sector (MBR)
+rem 1. boot sector
 rem ============================================================
 echo [1/6] boot sector (MBR)
 nasm -f bin -o build\boot.bin boot\boot.asm
@@ -120,97 +189,92 @@ nasm -f bin -I boot\stage2\ -I graphics\ -o build\stage2.bin boot\stage2\stage2.
 if errorlevel 1 goto :fail
 
 rem ============================================================
-rem 3. kernel objects (C)
+rem 3. kernel objects
 rem ============================================================
-echo [3/6] kernel objects ^(clang^)
-set "CFLAGS=--target=i386-elf -march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I."
+echo [3/6] kernel objects (%TOOLCHAIN%)
+
+if /i "%TOOLCHAIN%"=="llvm" (
+    set "CFLAGS=--target=i386-elf -march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel"
+    set "CC=clang"
+) else (
+    set "CFLAGS=-march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel"
+    if defined GCC_PREFIX ( set "CC=%GCC_PREFIX%gcc" ) else ( set "CC=gcc" )
+)
 
 for %%S in (kernel\kernel.c kernel\idt.c kernel\pit.c kernel\keyboard.c kernel\ata.c kernel\fat32.c kernel\menu.c kernel\settings.c kernel\shell.c kernel\themes.c kernel\vga_text.c graphics\framebuffer.c graphics\display.c graphics\font.c graphics\graphics.c) do (
     set "OBJ=build\%%~nS.o"
     echo       CC %%S
-    clang !CFLAGS! -c -o "!OBJ!" "%%S"
+    !CC! !CFLAGS! -c -o "!OBJ!" "%%S"
     if errorlevel 1 goto :fail
 )
 
 rem ============================================================
-rem 4. kernel asm objects (nasm elf32)
+rem 4. kernel asm
 rem ============================================================
-echo [4/6] kernel asm ^(nasm -f elf32^)
+echo [4/6] kernel asm (nasm -f elf32)
 nasm -f elf32 -o build\idt_asm.o kernel\idt_asm.asm
 if errorlevel 1 goto :fail
 
 rem ============================================================
-rem 5. link kernel (ld.lld)
+rem 5. link kernel
 rem ============================================================
-echo [5/6] link kernel ^(ld.lld^)
-ld.lld -m elf_i386 -T boot\linker.ld -o build\kernel.bin ^
-    build\kernel.o ^
-    build\idt.o build\pit.o build\keyboard.o build\ata.o ^
-    build\fat32.o build\menu.o build\settings.o ^
-    build\shell.o build\themes.o build\vga_text.o ^
-    build\idt_asm.o ^
-    build\framebuffer.o build\display.o ^
-    build\font.o build\graphics.o
+echo [5/6] link kernel
+
+set "OBJS=build\kernel.o build\idt.o build\pit.o build\keyboard.o build\ata.o build\fat32.o build\menu.o build\settings.o build\shell.o build\themes.o build\vga_text.o build\idt_asm.o build\framebuffer.o build\display.o build\font.o build\graphics.o"
+
+if /i "%TOOLCHAIN%"=="llvm" (
+    ld.lld -m elf_i386 --oformat binary -T boot\linker_lld.ld -o build\kernel.bin %OBJS%
+) else (
+    ld -m elf_i386 -T boot\linker.ld -o build\kernel.bin %OBJS%
+)
 if errorlevel 1 goto :fail
 
 rem ============================================================
-rem 6. disk image: MBR + gap + FAT32 partition (start LBA 2048)
+rem 6. disk image
 rem ============================================================
-echo [6/6] os.img ^(MBR + FAT32 partition^)
+echo [6/6] os.img (MBR + stage2 + kernel + FAT32)
 
 set "PART_START=2048"
 set "PART_SIZE=131072"
 set /a TOTAL_SECTORS=PART_START + PART_SIZE
 
-rem 6a. Empty image
 dd if=/dev/zero of=os.img bs=512 count=%TOTAL_SECTORS% status=none
 if errorlevel 1 goto :fail
-
-rem 6b. MBR
-dd if=build\boot.bin of=os.img bs=512 seek=0 conv=notrunc status=none
+dd if=build\boot.bin   of=os.img bs=512 seek=0  conv=notrunc status=none
 if errorlevel 1 goto :fail
-
-rem 6c. stage2 (LBA 1..)
-dd if=build\stage2.bin of=os.img bs=512 seek=1 conv=notrunc status=none
+dd if=build\stage2.bin of=os.img bs=512 seek=1  conv=notrunc status=none
 if errorlevel 1 goto :fail
-
-rem 6d. kernel (LBA 33..)
 dd if=build\kernel.bin of=os.img bs=512 seek=33 conv=notrunc status=none
 if errorlevel 1 goto :fail
 
-rem 6e. FAT32 partition on LBA 2048
 if not defined MKFS_VFAT (
     echo.
-    echo [WARN] mkfs.vfat not found. Skipping FAT32 format.
-    echo        The OS will boot but shell commands ^(create/read/ls^) won't work.
-    echo        Install mtools or build the image in WSL ^(see build.sh^).
+    echo [WARN] mkfs.vfat не найден — FAT32 пропущен.
+    echo        shell-команды (create/read/ls) работать не будут.
+    echo        Установи mtools или собери образ в WSL.
     goto :image_done
 )
 
 dd if=/dev/zero of=part.img bs=512 count=%PART_SIZE% status=none
 if errorlevel 1 goto :fail
-
-"%MKFS_VFAT%" -F 32 -n UZOS -s 1 part.img
+"%MKFS_VFAT%" -F 32 -n UZOS part.img
 if errorlevel 1 (
-    echo [ERROR] mkfs.vfat failed.
+    echo [ERROR] mkfs.vfat failed
     goto :fail
 )
-
 dd if=part.img of=os.img bs=512 seek=%PART_START% conv=notrunc status=none
 if errorlevel 1 goto :fail
 del part.img
+echo       FAT32 partition formatted (LBA %PART_START%)
 
 :image_done
-
 for %%F in (os.img) do set "SIZE=%%~zF"
 echo.
-echo Done: os.img (!SIZE! bytes)
-echo.
-echo QEMU:  qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0
-echo USB:   Rufus -^> DD Image mode -^> os.img
+echo Готово: os.img (!SIZE! байт)
+echo QEMU: qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0
 echo.
 
-if /i "%~1"=="run" (
+if /i "%~2"=="run" (
     qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0
 )
 
@@ -221,7 +285,7 @@ exit /b 0
 
 :fail
 echo.
-echo BUILD FAILED. See error above.
+echo BUILD FAILED
 pause
 endlocal
 exit /b 1
