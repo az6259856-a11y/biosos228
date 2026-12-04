@@ -7,11 +7,6 @@
 ; a20_test (на старых BIOS он врёт из-за EBDA в 0x0500).
 ; VESA: перебор режимов (см. vesa.asm). Если VESA не удался —
 ; продолжаем загрузку, ядро выведет текст через VGA 0xB8000.
-;
-; Отладочные символы (выводятся через int 0x10 AH=0x0E):
-;   K = ядро загружено (read_sectors вернул успех)
-;   G = GDT загружен (lgdt выполнен)
-;   P = PE установлен (CR0.PE = 1), сейчас будет jmp в PM
 ; ============================================================
 bits 16
 org 0x8000
@@ -51,11 +46,21 @@ start:
 
     ; --- 1. A20: принудительный каскад, без доверия тесту ---
     call enable_a20
+    mov al, '1'
+    push ax
+    mov ah, 0x0E
+    int 0x10
+    pop ax
     mov si, msg_a20_done
     call print16
 
     ; --- 2. Карта памяти ---
     call get_e820
+    mov al, '2'
+    push ax
+    mov ah, 0x0E
+    int 0x10
+    pop ax
     mov [memmap_count], bp
     cmp bp, 0
     jne .e820_ok
@@ -68,6 +73,11 @@ start:
 
     ; --- 3. VESA (только в real mode, до PM!) ---
     call vesa_set_mode
+    mov al, 'V'
+    push ax
+    mov ah, 0x0E
+    int 0x10
+    pop ax
     test ax, ax
     jz .vesa_ok
     ; VESA не удался — не halt, продолжаем. Ядро выведет через VGA.
@@ -103,15 +113,18 @@ start:
     mov es, cx
     mov [es:BOOT_INFO + 14], ax
 
-    ; --- 4. Загружаем ядро (LBA 33) -> 0x10000 ---
+    ; --- 4. Дополняем boot_info (0x6000) полями для ядра ---
+    xor ax, ax
+    mov es, ax
+    mov al, [boot_drive]
+    mov [es:BOOT_INFO + 16], al     ; boot_drive
+    mov dword [es:BOOT_INFO + 20], KERNEL_LBA ; kernel_lba
+
+    ; --- 5. Загружаем ядро (LBA 33) -> 0x10000 ---
     mov eax, KERNEL_LBA
     mov cx, KERNEL_SECTORS
     mov edi, KERNEL_ADDR
     mov dl, [boot_drive]
-        mov al, [boot_drive]
-    add al, '0'          ; 0x80 → '0', 0x81 → '1' (грубо, но видно)
-    mov ah, 0x0E
-    int 0x10
     call read_sectors
     test ax, ax
     jnz .kernel_ok
@@ -119,47 +132,24 @@ start:
     call print16
     jmp .halt
 .kernel_ok:
+    mov al, 'K'
+    push ax
+    mov ah, 0x0E
+    int 0x10
+    pop ax
     mov si, msg_kernel_ok
     call print16
 
-    ; ============ СТОП 1: ядро загружено ============
-    mov al, 'K'
-    mov ah, 0x0E
-    int 0x10
-    xor ax, ax
-    int 0x16            ; ждём клавишу
-    ; ================================================
-
-    ; --- 5. Protected Mode ---
+    ; --- 6. Protected Mode ---
     cli
     lgdt [gdt_ptr]
-
-    ; ============ СТОП 2: GDT загружен ============
-    mov al, 'G'
-    mov ah, 0x0E
-    int 0x10
-    xor ax, ax
-    int 0x16            ; ждём клавишу
-    ; ==============================================
 
     mov eax, cr0
     or  eax, 1
     mov cr0, eax
 
-    ; ============ СТОП 3: PE установлен ============
-    ; ВНИМАНИЕ: int 0x10 и int 0x16 работают только в real mode!
-    ; После mov cr0 с PE=1 мы уже в protected mode, поэтому
-    ; НЕЛЬЗЯ вызывать int 0x10/int 0x16 здесь — будет тройная ошибка.
-    ; Поэтому просто выводим 'P' через прямой доступ к 0xB8000:
-    mov byte [0xB8000 + 80*24*2], 'P'
-    mov byte [0xB8000 + 80*24*2 + 1], 0x1F  ; атрибут: белый на синем
-    ; И висим здесь, чтобы вы увидели 'P' внизу экрана.
-.hang_after_p:
-    cli
-    hlt
-    jmp .hang_after_p
-    ; ================================================
-
+    mov byte [0xB8000 + 79*2], 'G'
+    mov byte [0xB8000 + 79*2 + 1], 0x1F
     jmp 0x08:pm_start
 
 .halt:
