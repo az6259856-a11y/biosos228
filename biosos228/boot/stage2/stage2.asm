@@ -3,8 +3,7 @@
 ; Загружается boot.asm на адрес 0x8000 (LBA 1, 32 сектора)
 ; Задачи: A20 -> E820 -> VESA -> загрузка ядра -> Protected Mode
 ;
-; A20: принудительно выполняем ВСЕ методы подряд, не доверяя
-; a20_test (на старых BIOS он врёт из-за EBDA в 0x0500).
+; A20: принудительно выполняем ВСЕ методы подряд.
 ; VESA: перебор режимов (см. vesa.asm). Если VESA не удался —
 ; продолжаем загрузку, ядро выведет текст через VGA 0xB8000.
 ; ============================================================
@@ -22,6 +21,9 @@ KERNEL_SECTORS equ 128         ; 64 КБ максимум для ядра
 ;  +8  dword pitch (байт на строку)
 ;  +12 word  bpp
 ;  +14 word  memmap_count
+;  +16 byte  boot_drive
+;  +17 byte  reserved
+;  +20 dword kernel_lba
 BOOT_INFO equ 0x6000
 
 jmp start
@@ -44,23 +46,13 @@ start:
     mov si, msg_stage2
     call print16
 
-    ; --- 1. A20: принудительный каскад, без доверия тесту ---
+    ; --- 1. A20 ---
     call enable_a20
-    mov al, '1'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     mov si, msg_a20_done
     call print16
 
     ; --- 2. Карта памяти ---
     call get_e820
-    mov al, '2'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     mov [memmap_count], bp
     cmp bp, 0
     jne .e820_ok
@@ -73,36 +65,29 @@ start:
 
     ; --- 3. VESA (только в real mode, до PM!) ---
     call vesa_set_mode
-    mov al, 'V'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     test ax, ax
     jz .vesa_ok
-    ; VESA не удался — не halt, продолжаем. Ядро выведет через VGA.
     mov si, msg_vesa_fail
     call print16
-    ; boot_info: framebuffer = 0, bpp = 0
     xor ax, ax
     mov es, ax
-    mov dword [es:BOOT_INFO + 0], 0   ; width/height = 0
-    mov dword [es:BOOT_INFO + 4], 0   ; framebuffer = 0
-    mov dword [es:BOOT_INFO + 8], 0   ; pitch = 0
-    mov word  [es:BOOT_INFO + 12], 0  ; bpp = 0
+    mov dword [es:BOOT_INFO + 0], 0
+    mov dword [es:BOOT_INFO + 4], 0
+    mov dword [es:BOOT_INFO + 8], 0
+    mov word  [es:BOOT_INFO + 12], 0
     jmp .vesa_done
 .vesa_ok:
     xor ax, ax
     mov es, ax
-    mov ax, [mode_info + 18]        ; XResolution
+    mov ax, [mode_info + 18]         ; XResolution
     mov [es:BOOT_INFO + 0], ax
-    mov ax, [mode_info + 20]        ; YResolution
+    mov ax, [mode_info + 20]         ; YResolution
     mov [es:BOOT_INFO + 2], ax
-    mov eax, [mode_info + 40]       ; PhysBasePtr (LFB)
+    mov eax, [mode_info + 40]        ; PhysBasePtr (LFB)
     mov [es:BOOT_INFO + 4], eax
     movzx eax, word [mode_info + 16] ; BytesPerScanLine
     mov [es:BOOT_INFO + 8], eax
-    mov ax, [mode_info + 25]        ; BitsPerPixel
+    mov ax, [mode_info + 25]         ; BitsPerPixel
     mov [es:BOOT_INFO + 12], ax
     mov si, msg_vesa_ok
     call print16
@@ -113,12 +98,12 @@ start:
     mov es, cx
     mov [es:BOOT_INFO + 14], ax
 
-    ; --- 4. Дополняем boot_info (0x6000) полями для ядра ---
+    ; --- 4. Дополняем boot_info ---
     xor ax, ax
     mov es, ax
     mov al, [boot_drive]
-    mov [es:BOOT_INFO + 16], al     ; boot_drive
-    mov dword [es:BOOT_INFO + 20], KERNEL_LBA ; kernel_lba
+    mov [es:BOOT_INFO + 16], al
+    mov dword [es:BOOT_INFO + 20], KERNEL_LBA
 
     ; --- 5. Загружаем ядро (LBA 33) -> 0x10000 ---
     mov eax, KERNEL_LBA
@@ -132,24 +117,15 @@ start:
     call print16
     jmp .halt
 .kernel_ok:
-    mov al, 'K'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     mov si, msg_kernel_ok
     call print16
 
     ; --- 6. Protected Mode ---
     cli
     lgdt [gdt_ptr]
-
     mov eax, cr0
     or  eax, 1
     mov cr0, eax
-
-    mov byte [0xB8000 + 79*2], 'G'
-    mov byte [0xB8000 + 79*2 + 1], 0x1F
     jmp 0x08:pm_start
 
 .halt:
@@ -169,51 +145,39 @@ print16:
     ret
 
 ; ------------------------------------------------------------
-; enable_a20
-; Принудительно выполняет ВСЕ методы подряд. Не полагается на
-; a20_test — на старых BIOS он даёт ложный отрицательный
-; результат из-за EBDA в области 0x0500.
-; ------------------------------------------------------------
 enable_a20:
-    ; --- Метод 1: BIOS INT 15h, AX=2401h ---
     mov ax, 0x2401
     int 0x15
-
-    ; --- Метод 2: Fast A20 (port 0x92) ---
     in  al, 0x92
     test al, 2
     jnz .skip_92
     or  al, 2
-    and al, 0xFE          ; не сбрасывать систему (бит 0 = reset)
+    and al, 0xFE
     out 0x92, al
 .skip_92:
-
-    ; --- Метод 3: контроллер клавиатуры (8042) ---
     cli
     call kbc_wait_input
-    mov al, 0xAD          ; отключить клавиатуру
+    mov al, 0xAD
     out 0x64, al
     call kbc_wait_input
-    mov al, 0xD0          ; прочитать выходной порт
+    mov al, 0xD0
     out 0x64, al
     call kbc_wait_output
     in  al, 0x60
     push ax
     call kbc_wait_input
-    mov al, 0xD1          ; записать в выходной порт
+    mov al, 0xD1
     out 0x64, al
     call kbc_wait_input
     pop ax
-    or  al, 2             ; установить бит A20
+    or  al, 2
     out 0x60, al
     call kbc_wait_input
-    mov al, 0xAE          ; снова включить клавиатуру
+    mov al, 0xAE
     out 0x64, al
     sti
-
     ret
 
-; ------------------------------------------------------------
 kbc_wait_input:
     in  al, 0x64
     test al, 2
@@ -256,7 +220,7 @@ pm_start:
     or  eax, 3 << 9
     mov cr4, eax
 
-    jmp KERNEL_ADDR             ; ядро, у него метка _start
+    jmp KERNEL_ADDR
 
 ; ------------------------------------------------------------
 boot_drive:    db 0
