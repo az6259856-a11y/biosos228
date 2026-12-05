@@ -38,9 +38,9 @@ read_sectors:
     push ebx
     push esi
     push edi
+    push dx                     ; DL = номер диска (int 0x13 его не гарантирует)
 
     mov ebx, eax                ; текущий LBA
-    mov [dap + DAP.count], cx
 
 .next_chunk:
     cmp cx, 0
@@ -63,23 +63,26 @@ read_sectors:
     mov [dap + DAP.offset], si
     mov [dap + DAP.lba], ebx
 
+    pop  dx                     ; восстановить номер диска
+    push dx
     mov si, dap
     mov ah, 0x42
     int 0x13
     jc .fail
 
-    ; EDI += count*512, EBX += count
-    movzx eax, word [dap + DAP.count]
-    shl eax, 9
-    add edi, eax
-    add ebx, eax
-    shr eax, 9
-    jmp .next_chunk
+    ; EDI += count*512, EBX += count (chunk был в AX)
+    movzx eax, word [dap + DAP.count]   ; размер чанка в секторах
+    add ebx, eax                        ; LBA += chunk
+    shl eax, 9                          ; байты
+    add edi, eax                        ; буфер += chunk*512
+    jmp .next_chunk                     ; CX уже уменьшен выше
 
 .fail:
+    add sp, 2                   ; сбросить сохранённый DX
     xor ax, ax
     jmp .out
 .success:
+    add sp, 2                   ; сбросить сохранённый DX
     mov ax, 1
 .out:
     pop edi
