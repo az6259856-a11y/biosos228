@@ -13,7 +13,7 @@ org 0x8000
 
 KERNEL_ADDR    equ 0x10000
 KERNEL_LBA     equ 33          ; сразу после stage2 (LBA 1..32)
-KERNEL_SECTORS equ 128         ; 64 КБ максимум для ядра
+KERNEL_SECTORS equ 64          ; 32 KB: must not overwrite stage2 at 0x8000..0xC000
 
 ; boot_info (передаётся ядру по адресу 0x6000):
 ;  +0  word  width
@@ -46,21 +46,11 @@ start:
 
     ; --- 1. A20: принудительный каскад, без доверия тесту ---
     call enable_a20
-    mov al, '1'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     mov si, msg_a20_done
     call print16
 
     ; --- 2. Карта памяти ---
     call get_e820
-    mov al, '2'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     mov [memmap_count], bp
     cmp bp, 0
     jne .e820_ok
@@ -73,11 +63,6 @@ start:
 
     ; --- 3. VESA (только в real mode, до PM!) ---
     call vesa_set_mode
-    mov al, 'V'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     test ax, ax
     jz .vesa_ok
     ; VESA не удался — не halt, продолжаем. Ядро выведет через VGA.
@@ -94,6 +79,12 @@ start:
 .vesa_ok:
     xor ax, ax
     mov es, ax
+    ; Если BIOS вернул PhysBasePtr = 0 (некоторые эмуляторы/старые VBE),
+    ; подставляем стандартный адрес LFB QEMU/Bochs.
+    cmp dword [mode_info + 40], 0
+    jne .pbp_ok
+    mov dword [mode_info + 40], 0xE0000000
+.pbp_ok:
     mov ax, [mode_info + 18]        ; XResolution
     mov [es:BOOT_INFO + 0], ax
     mov ax, [mode_info + 20]        ; YResolution
@@ -101,6 +92,13 @@ start:
     mov eax, [mode_info + 40]       ; PhysBasePtr (LFB)
     mov [es:BOOT_INFO + 4], eax
     movzx eax, word [mode_info + 16] ; BytesPerScanLine
+    cmp ax, 0                       ; если 0 — считаем сами: width*bpp/8
+    jne .pitch_ok
+    movzx eax, word [mode_info + 18]
+    movzx ecx, byte [mode_info + 25]
+    mul ecx
+    shr eax, 3
+.pitch_ok:
     mov [es:BOOT_INFO + 8], eax
     mov ax, [mode_info + 25]        ; BitsPerPixel
     mov [es:BOOT_INFO + 12], ax
@@ -132,24 +130,23 @@ start:
     call print16
     jmp .halt
 .kernel_ok:
-    mov al, 'K'
-    push ax
-    mov ah, 0x0E
-    int 0x10
-    pop ax
     mov si, msg_kernel_ok
     call print16
 
     ; --- 6. Protected Mode ---
     cli
+
+    ; Flush prefetch queue before lgdt: on legacy/real hardware the CPU may
+    ; still execute stale prefetched bytes after the VESA int 0x10 otherwise,
+    ; which breaks the transition to PM right after "VESA: mode OK".
+    jmp .flush_q
+.flush_q:
     lgdt [gdt_ptr]
 
     mov eax, cr0
     or  eax, 1
     mov cr0, eax
 
-    mov byte [0xB8000 + 79*2], 'G'
-    mov byte [0xB8000 + 79*2 + 1], 0x1F
     jmp 0x08:pm_start
 
 .halt:

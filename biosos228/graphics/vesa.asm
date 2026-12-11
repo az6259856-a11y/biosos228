@@ -82,7 +82,18 @@ vesa_set_mode:
     cmp ax, 0x004F
     jne .skip
 
-    ; успех
+    ; --- fixing banked windows (bochs/vbe2 DISPI: LFB disabled by default) ---
+    ; if WinAttributes bit 1 (supported) -> set window A and B to 0
+    mov word [es:mode_info + 6], 0   ; WinA = 0
+    mov byte [es:mode_info + 14], 0  ; WinB = 0
+    mov ax, 0x4F05
+    xor bx, bx                       ; window A, position 0
+    int 0x10
+    mov ax, 0x4F05
+    mov bx, 1                        ; window B, position 0
+    int 0x10
+
+    ; success
     xor ax, ax
     jmp .out
 
