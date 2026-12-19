@@ -33,47 +33,95 @@ dap:
 ;   Вход:  EAX = LBA, CX = число секторов, EDI = линейный адрес
 ;          (должен быть < 1 МБ, т.к. мы в real mode), DL = диск
 ;   Выход: AX = 1 при успехе, 0 при ошибке
-;   Читает не более 127 секторов за раз (ограничение DAP в некоторых BIOS).
+;   Читает не более 32 секторов за раз (надёжнее для USB-BIOS).
 read_sectors:
     push ebx
     push esi
     push edi
 
+    mov [read_drive], dl        ; BIOS может менять DL между вызовами
     mov ebx, eax                ; текущий LBA
-    mov [dap + DAP.count], cx
 
 .next_chunk:
-    cmp cx, 0
-    je .success
+    test cx, cx
+    jz .success
 
+    ; 32 сектора за вызов — столько же, сколько читает boot.asm.
+    ; Некоторые USB-BIOS плохо переносят большие передачи (127 секторов),
+    ; хотя boot.asm с 32 секторами у них работает.
     mov ax, cx
-    cmp ax, 127
+    cmp ax, 32
     jbe .size_ok
-    mov ax, 127
+    mov ax, 32
 .size_ok:
-    mov [dap + DAP.count], ax
-    sub cx, ax
+    mov [chunk_secs], ax        ; сколько читаем в этом куске
+    mov byte [chunk_tries], 0
 
-    ; буфер = EDI -> ES:BX
-    mov si, di
-    shr si, 4                   ; сегмент
+.read_attempt:
+    ; Поля DAP заполняем заново перед КАЖДОЙ попыткой: некоторые
+    ; BIOS при ошибке меняют count, и повтор читал бы меньше секторов.
+    mov ax, [chunk_secs]
+    mov [dap + DAP.count], ax
+
+    ; буфер = EDI -> segment:offset.
+    ; ВАЖНО: EDI — 32-битный линейный адрес. Раньше здесь брался
+    ; только младший 16-битный регистр (mov si, di), поэтому адрес
+    ; 0x10000 превращался в 0x0000 и ядро затирало IVT/BIOS data.
+    mov eax, edi
+    mov esi, eax
+    and eax, 0x0F               ; смещение внутри параграфа
+    mov [dap + DAP.offset], ax
+    shr esi, 4                  ; сегмент
     mov [dap + DAP.segment], si
-    mov si, di
-    and si, 0xF                 ; смещение
-    mov [dap + DAP.offset], si
     mov [dap + DAP.lba], ebx
 
+    push cx
+    push ebx
+    push edi
+    mov dl, [read_drive]
     mov si, dap
     mov ah, 0x42
     int 0x13
-    jc .fail
 
-    ; EDI += count*512, EBX += count
-    movzx eax, word [dap + DAP.count]
+    ; BIOS может испортить DS/ES — возвращаем плоскую модель
+    jc .io_error
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    pop edi
+    pop ebx
+    pop cx
+    jmp .advance
+
+.io_error:
+    ; AH = код ошибки BIOS; сохраняем его, восстановив DS.
+    push ax
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    pop ax
+    mov [disk_err], ah
+    pop edi
+    pop ebx
+    pop cx
+
+    ; USB-BIOS часто выдаёт разовую ошибку — повторяем этот же кусок.
+    inc byte [chunk_tries]
+    cmp byte [chunk_tries], 5
+    jae .fail
+    xor ax, ax
+    mov dl, [read_drive]
+    int 0x13                    ; reset disk
+    jmp .read_attempt
+
+.advance:
+    ; EDI += count*512, EBX += count (секторов, не байт!)
+    movzx eax, word [chunk_secs]
+    sub cx, ax
     shl eax, 9
     add edi, eax
-    add ebx, eax
     shr eax, 9
+    add ebx, eax
     jmp .next_chunk
 
 .fail:
@@ -86,3 +134,8 @@ read_sectors:
     pop esi
     pop ebx
     ret
+
+read_drive:   db 0
+disk_err:     db 0
+chunk_tries:  db 0
+chunk_secs:   dw 0

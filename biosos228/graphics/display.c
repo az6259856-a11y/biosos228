@@ -1,4 +1,4 @@
-// display.c — текстовый вывод поверх framebuffer (VESA, 32 бит/пиксель)
+// display.c — текстовый вывод поверх framebuffer (VESA: 16/24/32 бит/пиксель)
 // Зависит от: framebuffer.c (put_pixel, clear_screen, framebuffer_init)
 //             font.c      (font8x8[96][8])
 #include <stdint.h>
@@ -9,8 +9,9 @@ extern const uint8_t font8x8[96][8];
 // prototype из framebuffer.c (если нет заголовка)
 extern void put_pixel(uint32_t x, uint32_t y, uint32_t color);
 extern void clear_screen(uint32_t color);
-extern void framebuffer_init(uint32_t* address, uint32_t width,
-                             uint32_t height, uint32_t pitch_bytes);
+extern void framebuffer_init(uint8_t* address, uint32_t width,
+                             uint32_t height, uint32_t pitch_bytes,
+                             uint32_t bits_per_pixel);
 
 #define GLYPH_W 8
 #define GLYPH_H 8
@@ -28,9 +29,9 @@ static uint32_t max_cols(void) { return d_width / GLYPH_W; }
 static uint32_t max_rows(void) { return d_height / GLYPH_H; }
 
 void display_init(uint32_t* fb, uint32_t width, uint32_t height,
-                  uint32_t pitch_bytes)
+                  uint32_t pitch_bytes, uint32_t bits_per_pixel)
 {
-    framebuffer_init(fb, width, height, pitch_bytes);
+    framebuffer_init((uint8_t*)fb, width, height, pitch_bytes, bits_per_pixel);
     d_width  = width;
     d_height = height;
     cur_x = cur_y = 0;
@@ -41,6 +42,18 @@ void display_set_colors(uint32_t fg, uint32_t bg)
 {
     fg_color = fg;
     bg_color = bg;
+}
+
+// Вернуть курсор в левый верхний угол (например, перед выводом аварии)
+void display_home(void)
+{
+    cur_x = cur_y = 0;
+}
+
+void display_size(uint32_t* width, uint32_t* height)
+{
+    if (width) *width = d_width;
+    if (height) *height = d_height;
 }
 
 // нарисовать один глиф; символы вне 32..126 рисуются как пробел

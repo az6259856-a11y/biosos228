@@ -2,7 +2,7 @@ bits 16
 org 0x7C00
 
 STAGE2_ADDR    equ 0x8000
-STAGE2_SECTORS equ 32
+STAGE2_SECTORS equ 8     ; stage2 реально ~2.8 КБ, 8 секторов хватает
 
 start:
     jmp 0x0000:main

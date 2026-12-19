@@ -194,14 +194,14 @@ rem ============================================================
 echo [3/6] kernel objects (%TOOLCHAIN%)
 
 if /i "%TOOLCHAIN%"=="llvm" (
-    set "CFLAGS=--target=i386-elf -march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel"
+    set "CFLAGS=--target=i386-elf -march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics"
     set "CC=clang"
 ) else (
-    set "CFLAGS=-march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel"
+    set "CFLAGS=-march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics"
     if defined GCC_PREFIX ( set "CC=%GCC_PREFIX%gcc" ) else ( set "CC=gcc" )
 )
 
-for %%S in (kernel\kernel.c kernel\idt.c kernel\pit.c kernel\keyboard.c kernel\ata.c kernel\fat32.c kernel\menu.c kernel\settings.c kernel\shell.c kernel\themes.c kernel\vga_text.c graphics\framebuffer.c graphics\display.c graphics\font.c graphics\graphics.c) do (
+for %%S in (kernel\core\kernel.c kernel\core\idt.c kernel\core\pit.c kernel\drivers\keyboard.c kernel\drivers\ata.c kernel\drivers\usb.c kernel\drivers\vga_text.c kernel\fs\fat32.c kernel\ui\menu.c kernel\ui\settings.c kernel\ui\themes.c kernel\shell\shell.c graphics\framebuffer.c graphics\display.c graphics\ppm.c graphics\font.c graphics\graphics.c) do (
     set "OBJ=build\%%~nS.o"
     echo       CC %%S
     !CC! !CFLAGS! -c -o "!OBJ!" "%%S"
@@ -212,7 +212,9 @@ rem ============================================================
 rem 4. kernel asm
 rem ============================================================
 echo [4/6] kernel asm (nasm -f elf32)
-nasm -f elf32 -o build\idt_asm.o kernel\idt_asm.asm
+nasm -f elf32 -o build\entry.o kernel\core\entry.asm
+if errorlevel 1 goto :fail
+nasm -f elf32 -o build\idt_asm.o kernel\core\idt_asm.asm
 if errorlevel 1 goto :fail
 
 rem ============================================================
@@ -220,7 +222,7 @@ rem 5. link kernel
 rem ============================================================
 echo [5/6] link kernel
 
-set "OBJS=build\kernel.o build\idt.o build\pit.o build\keyboard.o build\ata.o build\fat32.o build\menu.o build\settings.o build\shell.o build\themes.o build\vga_text.o build\idt_asm.o build\framebuffer.o build\display.o build\font.o build\graphics.o"
+set "OBJS=build\entry.o build\kernel.o build\idt.o build\pit.o build\keyboard.o build\ata.o build\usb.o build\fat32.o build\menu.o build\settings.o build\shell.o build\themes.o build\vga_text.o build\idt_asm.o build\framebuffer.o build\display.o build\ppm.o build\font.o build\graphics.o"
 
 if /i "%TOOLCHAIN%"=="llvm" (
     ld.lld -m elf_i386 --oformat binary -T boot\linker_lld.ld -o build\kernel.bin %OBJS%
@@ -238,11 +240,27 @@ set "PART_START=2048"
 set "PART_SIZE=131072"
 set /a TOTAL_SECTORS=PART_START + PART_SIZE
 
+rem --- метаданные ядра (сектор LBA 32): размер + сумма + магия ---
+for %%F in (build\kernel.bin) do set /a KSEC=(%%~zF + 511) / 512
+set "META_OK="
+if exist tools\mkmeta.ps1 (
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\mkmeta.ps1 build\kernel.bin build\ksize.bin >nul 2>&1
+    if not errorlevel 1 set "META_OK=1"
+)
+if not defined META_OK (
+    echo [ERROR] Не удалось создать метаданные/контрольную сумму ядра.
+    echo         Установи PowerShell и повтори сборку.
+    goto :fail
+)
+echo       kernel: %KSEC% секторов, контрольная сумма записана
+
 dd if=/dev/zero of=os.img bs=512 count=%TOTAL_SECTORS% status=none
 if errorlevel 1 goto :fail
 dd if=build\boot.bin   of=os.img bs=512 seek=0  conv=notrunc status=none
 if errorlevel 1 goto :fail
 dd if=build\stage2.bin of=os.img bs=512 seek=1  conv=notrunc status=none
+if errorlevel 1 goto :fail
+dd if=build\ksize.bin  of=os.img bs=512 seek=32 conv=notrunc status=none
 if errorlevel 1 goto :fail
 dd if=build\kernel.bin of=os.img bs=512 seek=33 conv=notrunc status=none
 if errorlevel 1 goto :fail
@@ -272,6 +290,11 @@ for %%F in (os.img) do set "SIZE=%%~zF"
 echo.
 echo Готово: os.img (!SIZE! байт)
 echo QEMU: qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0
+echo.
+
+rem Образ готов; удаляем промежуточные объектные файлы и бинарники.
+rmdir /s /q build
+echo Временная папка build удалена.
 echo.
 
 if /i "%~2"=="run" (

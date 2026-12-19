@@ -27,7 +27,8 @@ ifeq ($(TOOLCHAIN),llvm)
             -fno-stack-protector -fno-pic -fno-pie \
             -mno-sse -mno-sse2 -mno-mmx -mno-80387 \
             -fno-asynchronous-unwind-tables \
-            -O2 -Wall -Wextra -I. -Ikernel
+            -O2 -Wall -Wextra -I. -Ikernel \
+            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics
   LINKER  = boot/linker_lld.ld
 else
   CC      = gcc
@@ -37,23 +38,26 @@ else
             -fno-stack-protector -fno-pic -fno-pie \
             -mno-sse -mno-sse2 -mno-mmx -mno-80387 \
             -fno-asynchronous-unwind-tables \
-            -O2 -Wall -Wextra -I. -Ikernel
+            -O2 -Wall -Wextra -I. -Ikernel \
+            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics
   LINKER  = boot/linker.ld
 endif
 
 NASM    = nasm
 BUILD   = build
 
-OBJS = $(BUILD)/kernel.o $(BUILD)/idt.o $(BUILD)/pit.o $(BUILD)/keyboard.o \
-       $(BUILD)/ata.o $(BUILD)/fat32.o $(BUILD)/menu.o $(BUILD)/settings.o \
+OBJS = $(BUILD)/entry.o $(BUILD)/kernel.o $(BUILD)/idt.o $(BUILD)/pit.o $(BUILD)/keyboard.o \
+       $(BUILD)/ata.o $(BUILD)/usb.o $(BUILD)/fat32.o $(BUILD)/menu.o $(BUILD)/settings.o \
        $(BUILD)/shell.o $(BUILD)/themes.o $(BUILD)/vga_text.o \
        $(BUILD)/idt_asm.o \
-       $(BUILD)/framebuffer.o $(BUILD)/display.o $(BUILD)/font.o $(BUILD)/graphics.o
+       $(BUILD)/framebuffer.o $(BUILD)/display.o $(BUILD)/ppm.o $(BUILD)/font.o $(BUILD)/graphics.o
 
-KERNEL_C = kernel/kernel.c kernel/idt.c kernel/pit.c kernel/keyboard.c \
-           kernel/ata.c kernel/fat32.c kernel/menu.c kernel/settings.c \
-           kernel/shell.c kernel/themes.c kernel/vga_text.c \
-           graphics/framebuffer.c graphics/display.c graphics/font.c graphics/graphics.c
+KERNEL_C = kernel/core/kernel.c kernel/core/idt.c kernel/core/pit.c \
+           kernel/drivers/keyboard.c kernel/drivers/ata.c kernel/drivers/usb.c kernel/drivers/vga_text.c \
+           kernel/fs/fat32.c \
+           kernel/ui/menu.c kernel/ui/settings.c kernel/ui/themes.c \
+           kernel/shell/shell.c \
+           graphics/framebuffer.c graphics/display.c graphics/ppm.c graphics/font.c graphics/graphics.c
 
 all: os.img
 	@echo "Toolchain: $(TOOLCHAIN)"
@@ -69,24 +73,48 @@ $(BUILD)/stage2.bin: boot/stage2/stage2.asm boot/stage2/disk.asm boot/stage2/e82
 	$(NASM) -f bin -I boot/stage2/ -I graphics/ -o $@ boot/stage2/stage2.asm
 
 # --- Ядро: C ---
-$(BUILD)/%.o: kernel/%.c | $(BUILD)
+$(BUILD)/%.o: kernel/core/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/%.o: kernel/drivers/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/%.o: kernel/fs/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/%.o: kernel/ui/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/%.o: kernel/shell/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/%.o: graphics/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # --- Ядро: asm ---
-$(BUILD)/idt_asm.o: kernel/idt_asm.asm | $(BUILD)
+$(BUILD)/entry.o: kernel/core/entry.asm | $(BUILD)
+	$(NASM) -f elf32 -o $@ $<
+
+$(BUILD)/idt_asm.o: kernel/core/idt_asm.asm | $(BUILD)
 	$(NASM) -f elf32 -o $@ $<
 
 $(BUILD)/kernel.bin: $(OBJS) $(LINKER)
 	$(LD) $(LDFLAGS) -T $(LINKER) -o $@ $(OBJS)
 
-# --- Образ диска ---
-os.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
+# --- Метаданные ядра (LBA 32): размер + сумма + магия ---
+$(BUILD)/ksize.bin: $(BUILD)/kernel.bin | $(BUILD)
+	@SZ=$$(wc -c < $<); S=$$(( (SZ + 511) / 512 )); \
+	if [ $$S -gt 255 ]; then echo "ERROR: kernel too big"; exit 1; fi; \
+	SUM=$$(od -An -v -tu1 $< | awk '{for (i=1;i<=NF;i++) s=(s+$$i)%4294967296} END{printf "%d", s+0}'); \
+	printf 'dd %d\ndd %d\ndd 0x4C4E524B\ndd %d\ntimes 496 db 0\n' \
+	       $$SZ $$SUM $$S > $(BUILD)/ksize.asm; \
+	$(NASM) -f bin -o $@ $(BUILD)/ksize.asm
+
+os.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin $(BUILD)/ksize.bin
 	dd if=/dev/zero of=$@ bs=512 count=133120
 	dd if=$(BUILD)/boot.bin   of=$@ bs=512 seek=0  conv=notrunc
 	dd if=$(BUILD)/stage2.bin of=$@ bs=512 seek=1  conv=notrunc
+	dd if=$(BUILD)/ksize.bin  of=$@ bs=512 seek=32 conv=notrunc
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=33 conv=notrunc
 	@if command -v mkfs.vfat >/dev/null 2>&1; then \
 		dd if=/dev/zero of=part.img bs=512 count=131072 status=none; \
@@ -97,6 +125,8 @@ os.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 	else \
 		echo "[warn] mkfs.vfat not found — FAT32 skipped"; \
 	fi
+	rm -rf $(BUILD)
+	echo "Temporary $(BUILD)/ removed."
 
 run: os.img
 	qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0
