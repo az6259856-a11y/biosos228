@@ -16,3 +16,4 @@ int  themes_count(void)           { return THEME_COUNT; }
 const char* theme_name(int i)     { return (i >= 0 && i < THEME_COUNT) ? themes[i].name : ""; }
 uint32_t    theme_bg(int i)       { return (i >= 0 && i < THEME_COUNT) ? themes[i].bg   : 0; }
 void        theme_set(int i)      { if (i >= 0 && i < THEME_COUNT) current_bg = themes[i].bg; }
+void        themes_set_color(uint32_t color) { current_bg = color; }

@@ -12,6 +12,7 @@ if /i "%~1"=="clean" (
     if exist build rmdir /s /q build
     if exist os.img del os.img
     if exist part.img del part.img
+    del /q UZOS-v*.img 2>nul
     echo Cleaned.
     exit /b 0
 )
@@ -174,6 +175,15 @@ del "%TEMP%\uzos_cc_test.*" >nul 2>nul
 
 if not exist build mkdir build
 
+rem --- конфигурация из boot.txt (ошибки игнорируются, берутся defaults) ---
+where python >nul 2>nul
+if not errorlevel 1 (
+    python tools\mkconfig.py boot.txt build\boot_config.asm build\boot_config.h
+) else (
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\mkconfig.ps1 boot.txt build\boot_config.asm build\boot_config.h
+)
+if errorlevel 1 goto :fail
+
 rem ============================================================
 rem 1. boot sector
 rem ============================================================
@@ -185,7 +195,7 @@ rem ============================================================
 rem 2. stage2
 rem ============================================================
 echo [2/6] stage2
-nasm -f bin -I boot\stage2\ -I graphics\ -o build\stage2.bin boot\stage2\stage2.asm
+nasm -f bin -I boot\stage2\ -I graphics\ -I build\ -o build\stage2.bin boot\stage2\stage2.asm
 if errorlevel 1 goto :fail
 
 rem ============================================================
@@ -194,14 +204,14 @@ rem ============================================================
 echo [3/6] kernel objects (%TOOLCHAIN%)
 
 if /i "%TOOLCHAIN%"=="llvm" (
-    set "CFLAGS=--target=i386-elf -march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics"
+    set "CFLAGS=--target=i386-elf -march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics -Ibuild"
     set "CC=clang"
 ) else (
-    set "CFLAGS=-march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics"
+    set "CFLAGS=-march=i386 -ffreestanding -nostdlib -fno-stack-protector -fno-pic -fno-pie -mno-sse -mno-sse2 -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -O2 -Wall -Wextra -I. -Ikernel -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics -Ibuild"
     if defined GCC_PREFIX ( set "CC=%GCC_PREFIX%gcc" ) else ( set "CC=gcc" )
 )
 
-for %%S in (kernel\core\kernel.c kernel\core\idt.c kernel\core\pit.c kernel\drivers\keyboard.c kernel\drivers\ata.c kernel\drivers\usb.c kernel\drivers\vga_text.c kernel\fs\fat32.c kernel\ui\menu.c kernel\ui\settings.c kernel\ui\themes.c kernel\shell\shell.c graphics\framebuffer.c graphics\display.c graphics\ppm.c graphics\font.c graphics\graphics.c) do (
+for %%S in (kernel\core\kernel.c kernel\core\cpu.c kernel\core\idt.c kernel\core\pit.c kernel\drivers\keyboard.c kernel\drivers\ata.c kernel\drivers\usb.c kernel\drivers\vga_text.c kernel\fs\fat32.c kernel\ui\menu.c kernel\ui\core_strip.c kernel\ui\settings.c kernel\ui\themes.c kernel\shell\shell.c graphics\framebuffer.c graphics\display.c graphics\ppm.c graphics\bmp.c graphics\avi.c graphics\font.c graphics\graphics.c) do (
     set "OBJ=build\%%~nS.o"
     echo       CC %%S
     !CC! !CFLAGS! -c -o "!OBJ!" "%%S"
@@ -222,7 +232,7 @@ rem 5. link kernel
 rem ============================================================
 echo [5/6] link kernel
 
-set "OBJS=build\entry.o build\kernel.o build\idt.o build\pit.o build\keyboard.o build\ata.o build\usb.o build\fat32.o build\menu.o build\settings.o build\shell.o build\themes.o build\vga_text.o build\idt_asm.o build\framebuffer.o build\display.o build\ppm.o build\font.o build\graphics.o"
+set "OBJS=build\entry.o build\kernel.o build\cpu.o build\idt.o build\pit.o build\keyboard.o build\ata.o build\usb.o build\fat32.o build\menu.o build\core_strip.o build\settings.o build\shell.o build\themes.o build\vga_text.o build\idt_asm.o build\framebuffer.o build\display.o build\ppm.o build\bmp.o build\avi.o build\font.o build\graphics.o"
 
 if /i "%TOOLCHAIN%"=="llvm" (
     ld.lld -m elf_i386 --oformat binary -T boot\linker_lld.ld -o build\kernel.bin %OBJS%
@@ -286,9 +296,14 @@ del part.img
 echo       FAT32 partition formatted (LBA %PART_START%)
 
 :image_done
+del /q UZOS-v*.img 2>nul
+copy /Y os.img UZOS-v20261224b.img >nul
+if errorlevel 1 goto :fail
 for %%F in (os.img) do set "SIZE=%%~zF"
 echo.
 echo Готово: os.img (!SIZE! байт)
+echo ДЛЯ ЗАПИСИ: UZOS-v20261224b.img (!SIZE! байт)
+echo В образе есть метка: UZOS BUILD 20261224B
 echo QEMU: qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0
 echo.
 

@@ -5,13 +5,13 @@
 #   ./build.sh llvm         — принудительно LLVM (clang + ld.lld)
 #   ./build.sh gcc          — принудительно GCC (gcc + ld)
 #   ./build.sh [toolchain] run — после сборки запустить QEMU
-#   ./build.sh clean        — удалить build/ и os.img
+#   ./build.sh clean        — удалить build/, os.img и UZOS-v*.img
 set -euo pipefail
 cd "$(dirname "$0")"
 
 # --- clean ---
 if [ "${1:-}" = "clean" ]; then
-    rm -rf build os.img part.img
+    rm -rf build os.img part.img UZOS-v*.img
     echo "Cleaned."
     exit 0
 fi
@@ -73,7 +73,10 @@ fi
 rm -f /tmp/uzos_cc_test.o
 
 BUILD=build
+IMAGE_VERSION=v20261224b
+FLASH_IMAGE="UZOS-${IMAGE_VERSION}.img"
 mkdir -p "$BUILD"
+python3 tools/mkconfig.py boot.txt "$BUILD/boot_config.asm" "$BUILD/boot_config.h"
 
 # --- 1. boot sector ---
 echo "[1/6] boot sector (MBR)"
@@ -81,7 +84,7 @@ nasm -f bin -o "$BUILD/boot.bin" boot/boot.asm
 
 # --- 2. stage2 ---
 echo "[2/6] stage2"
-nasm -f bin -I boot/stage2/ -I graphics/ \
+nasm -f bin -I boot/stage2/ -I graphics/ -I "$BUILD/" \
      -o "$BUILD/stage2.bin" boot/stage2/stage2.asm
 
 # --- 3. объекты ядра ---
@@ -92,22 +95,22 @@ if [ "$TOOLCHAIN" = "llvm" ]; then
             -mno-sse -mno-sse2 -mno-mmx -mno-80387
             -fno-asynchronous-unwind-tables
             -O2 -Wall -Wextra -I. -Ikernel
-            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics)
+            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics -I"$BUILD")
 else
     CFLAGS=(-m32 -march=i386 -ffreestanding -nostdlib
             -fno-stack-protector -fno-pic -fno-pie
             -mno-sse -mno-sse2 -mno-mmx -mno-80387
             -fno-asynchronous-unwind-tables
             -O2 -Wall -Wextra -I. -Ikernel
-            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics)
+            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics -I"$BUILD")
 fi
 
-KERNEL_SRCS="kernel/core/kernel.c kernel/core/idt.c kernel/core/pit.c \
+KERNEL_SRCS="kernel/core/kernel.c kernel/core/cpu.c kernel/core/idt.c kernel/core/pit.c \
              kernel/drivers/keyboard.c kernel/drivers/ata.c kernel/drivers/usb.c kernel/drivers/vga_text.c \
              kernel/fs/fat32.c \
-             kernel/ui/menu.c kernel/ui/settings.c kernel/ui/themes.c \
+             kernel/ui/menu.c kernel/ui/core_strip.c kernel/ui/settings.c kernel/ui/themes.c \
              kernel/shell/shell.c \
-             graphics/framebuffer.c graphics/display.c graphics/ppm.c graphics/font.c graphics/graphics.c"
+             graphics/framebuffer.c graphics/display.c graphics/ppm.c graphics/bmp.c graphics/avi.c graphics/font.c graphics/graphics.c"
 
 for src in $KERNEL_SRCS; do
     obj="$BUILD/$(basename "${src%.c}").o"
@@ -122,11 +125,11 @@ nasm -f elf32 -o "$BUILD/idt_asm.o" kernel/core/idt_asm.asm
 
 # --- 5. линковка ---
 echo "[5/6] link kernel ($LD)"
-OBJS="$BUILD/entry.o $BUILD/kernel.o $BUILD/idt.o $BUILD/pit.o $BUILD/keyboard.o \
-      $BUILD/ata.o $BUILD/usb.o $BUILD/fat32.o $BUILD/menu.o $BUILD/settings.o \
+OBJS="$BUILD/entry.o $BUILD/kernel.o $BUILD/cpu.o $BUILD/idt.o $BUILD/pit.o $BUILD/keyboard.o \
+      $BUILD/ata.o $BUILD/usb.o $BUILD/fat32.o $BUILD/menu.o $BUILD/core_strip.o $BUILD/settings.o \
       $BUILD/shell.o $BUILD/themes.o $BUILD/vga_text.o \
       $BUILD/idt_asm.o \
-      $BUILD/framebuffer.o $BUILD/display.o $BUILD/ppm.o $BUILD/font.o $BUILD/graphics.o"
+      $BUILD/framebuffer.o $BUILD/display.o $BUILD/ppm.o $BUILD/bmp.o $BUILD/avi.o $BUILD/font.o $BUILD/graphics.o"
 
 if [ "$TOOLCHAIN" = "llvm" ]; then
     # lld не понимает OUTPUT_FORMAT(binary) в скрипте — передаём --oformat
@@ -181,8 +184,13 @@ else
     echo "             Установи: sudo apt install dosfstools"
 fi
 
+# Уникальное имя исключает случайную запись старого os.img из другой папки.
+rm -f UZOS-v*.img
+cp os.img "$FLASH_IMAGE"
 echo ""
 echo "Готово: os.img ($(stat -c%s os.img 2>/dev/null || stat -f%z os.img) байт)"
+echo "ДЛЯ ЗАПИСИ: $FLASH_IMAGE ($(stat -c%s "$FLASH_IMAGE" 2>/dev/null || stat -f%z "$FLASH_IMAGE") байт)"
+echo "В образе есть метка: UZOS BUILD 20261224B"
 echo "Запуск: qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0"
 
 # Образ уже собран; объектные файлы и промежуточные бинарники больше не нужны.

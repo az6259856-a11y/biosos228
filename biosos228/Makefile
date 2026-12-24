@@ -28,7 +28,7 @@ ifeq ($(TOOLCHAIN),llvm)
             -mno-sse -mno-sse2 -mno-mmx -mno-80387 \
             -fno-asynchronous-unwind-tables \
             -O2 -Wall -Wextra -I. -Ikernel \
-            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics
+            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics -I$(BUILD)
   LINKER  = boot/linker_lld.ld
 else
   CC      = gcc
@@ -39,38 +39,41 @@ else
             -mno-sse -mno-sse2 -mno-mmx -mno-80387 \
             -fno-asynchronous-unwind-tables \
             -O2 -Wall -Wextra -I. -Ikernel \
-            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics
+            -Ikernel/core -Ikernel/drivers -Ikernel/fs -Ikernel/ui -Ikernel/shell -Igraphics -I$(BUILD)
   LINKER  = boot/linker.ld
 endif
 
 NASM    = nasm
 BUILD   = build
+IMAGE_VERSION = v20261224b
+FLASH_IMAGE = UZOS-$(IMAGE_VERSION).img
 
-OBJS = $(BUILD)/entry.o $(BUILD)/kernel.o $(BUILD)/idt.o $(BUILD)/pit.o $(BUILD)/keyboard.o \
-       $(BUILD)/ata.o $(BUILD)/usb.o $(BUILD)/fat32.o $(BUILD)/menu.o $(BUILD)/settings.o \
+OBJS = $(BUILD)/entry.o $(BUILD)/kernel.o $(BUILD)/cpu.o $(BUILD)/idt.o $(BUILD)/pit.o $(BUILD)/keyboard.o \
+       $(BUILD)/ata.o $(BUILD)/usb.o $(BUILD)/fat32.o $(BUILD)/menu.o $(BUILD)/core_strip.o $(BUILD)/settings.o \
        $(BUILD)/shell.o $(BUILD)/themes.o $(BUILD)/vga_text.o \
        $(BUILD)/idt_asm.o \
-       $(BUILD)/framebuffer.o $(BUILD)/display.o $(BUILD)/ppm.o $(BUILD)/font.o $(BUILD)/graphics.o
+       $(BUILD)/framebuffer.o $(BUILD)/display.o $(BUILD)/ppm.o $(BUILD)/bmp.o $(BUILD)/avi.o $(BUILD)/font.o $(BUILD)/graphics.o
 
-KERNEL_C = kernel/core/kernel.c kernel/core/idt.c kernel/core/pit.c \
+KERNEL_C = kernel/core/kernel.c kernel/core/cpu.c kernel/core/idt.c kernel/core/pit.c \
            kernel/drivers/keyboard.c kernel/drivers/ata.c kernel/drivers/usb.c kernel/drivers/vga_text.c \
            kernel/fs/fat32.c \
-           kernel/ui/menu.c kernel/ui/settings.c kernel/ui/themes.c \
+           kernel/ui/menu.c kernel/ui/core_strip.c kernel/ui/settings.c kernel/ui/themes.c \
            kernel/shell/shell.c \
-           graphics/framebuffer.c graphics/display.c graphics/ppm.c graphics/font.c graphics/graphics.c
+           graphics/framebuffer.c graphics/display.c graphics/ppm.c graphics/bmp.c graphics/avi.c graphics/font.c graphics/graphics.c
 
 all: os.img
 	@echo "Toolchain: $(TOOLCHAIN)"
 
 $(BUILD):
 	mkdir -p $(BUILD)
+	python3 tools/mkconfig.py boot.txt $(BUILD)/boot_config.asm $(BUILD)/boot_config.h
 
 # --- Загрузчик ---
 $(BUILD)/boot.bin: boot/boot.asm | $(BUILD)
 	$(NASM) -f bin -o $@ $<
 
-$(BUILD)/stage2.bin: boot/stage2/stage2.asm boot/stage2/disk.asm boot/stage2/e820.asm graphics/vesa.asm | $(BUILD)
-	$(NASM) -f bin -I boot/stage2/ -I graphics/ -o $@ boot/stage2/stage2.asm
+$(BUILD)/stage2.bin: boot/stage2/stage2.asm boot/stage2/disk.asm boot/stage2/e820.asm graphics/vesa.asm boot.txt tools/mkconfig.py | $(BUILD)
+	$(NASM) -f bin -I boot/stage2/ -I graphics/ -I $(BUILD) -o $@ boot/stage2/stage2.asm
 
 # --- Ядро: C ---
 $(BUILD)/%.o: kernel/core/%.c | $(BUILD)
@@ -125,6 +128,10 @@ os.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin $(BUILD)/ksize
 	else \
 		echo "[warn] mkfs.vfat not found — FAT32 skipped"; \
 	fi
+	rm -f UZOS-v*.img
+	cp $@ $(FLASH_IMAGE)
+	@echo "FLASH THIS: $(FLASH_IMAGE)"
+	@echo "Image contains: UZOS BUILD 20261224B"
 	rm -rf $(BUILD)
 	echo "Temporary $(BUILD)/ removed."
 
@@ -132,6 +139,6 @@ run: os.img
 	qemu-system-x86_64 -drive format=raw,file=os.img,if=ide,index=0
 
 clean:
-	rm -rf $(BUILD) os.img part.img
+	rm -rf $(BUILD) os.img $(FLASH_IMAGE) UZOS-v*.img part.img
 
 .PHONY: all run clean

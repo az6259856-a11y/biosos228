@@ -35,6 +35,7 @@ BOOT_INFO equ 0x6000
 
 jmp start
 
+%include "boot_config.asm"
 %include "disk.asm"
 %include "e820.asm"
 %include "vesa.asm"
@@ -700,7 +701,7 @@ align 4
 ksec_buf:      times 512 db 0
 
 msg_stage2:      db 13, 10, 'UltraZumerskayaOS stage2', 13, 10, 0
-msg_a20_done:    db 'A20: forced all methods', 13, 10, 0
+msg_a20_done:    db 'UZOS BUILD 20261224B', 13, 10, 0
 msg_e820_ok:     db 'E820: memory map OK', 13, 10, 0
 msg_e820_fail:   db 'E820: FAILED (continuing with count=0)', 13, 10, 0
 msg_vesa_try:    db 'VESA: switching to graphics...', 13, 10, 0

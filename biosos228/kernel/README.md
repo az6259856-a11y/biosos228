@@ -32,6 +32,20 @@ graphics/     framebuffer, display (VESA-вывод), font, graphics
    в `.h`, подключить инициализацию в `kernel_main`, добавить путь к
    исходникам в `build.sh`, `Makefile` и `build.bat`.
 
+## boot.txt (настройки сборки)
+
+Файл `boot.txt` в корне проекта читается при сборке и генерирует
+`build/boot_config.asm` (для stage2) и `build/boot_config.h` (для ядра).
+Неизвестные или неверные значения игнорируются, используются defaults:
+
+```text
+resolution=auto      # auto или 1280x720, 1024x768, 800x600...
+text_scale=2         # масштаб шрифта 1..3 (2 читаемо на ТВ)
+start_color=black    # black, blue, darkgreen, maroon, purple, 0xRRGGBB
+cpushow=1            # иконки по числу ядер CPU снизу меню
+hints=1              # подсказки наверху меню/в shell
+```
+
 ## Как это расширять
 
 - **Новый дисковый драйвер**: реализовать `read`/`write` и вернуть
@@ -39,11 +53,18 @@ graphics/     framebuffer, display (VESA-вывод), font, graphics
   и USB mass storage (`usb.c`: UHCI, OHCI и EHCI).
 - **USB-накопитель**: драйвер ищет UHCI/OHCI/EHCI-контроллеры через PCI,
   перечисляет порты, настраивает Bulk-Only Transport и монтирует FAT32
-  на каждом найденном LUN. Команды `drives` / `use N` в shell выбирают
-  нужный том (ATA или USB). xHCI пока не поддерживается.
-- **Картинки**: команда `show file.ppm` рисует P5 (grayscale) и P6 (RGB)
-  с `maxval 255` на framebuffer. Изображение центрируется и обрезается
-  по краям экрана; чтение потоковое (`fat32_open` / `fat32_read`).
+  на каждом найденном LUN. `drives` показывает устройства как `d1`, `d2`...;
+  `mount` монтирует первый несмонтированный том, `mount all` — все,
+  `mount dN` / `use dN` выбирают конкретный диск. xHCI не поддерживается.
+- Shell: `help` и `help <команда>` показывают список команд и справку.
+- **Картинки и видео**: `show file` рисует PPM (P5/P6, maxval 255) и
+  несжатые 24/32-bit BMP. `play file.avi` воспроизводит AVI с несжатыми
+  кадрами BI_RGB 24/32-bit; ESC останавливает показ. Для подготовки видео:
+  `ffmpeg -i input.mp4 -c:v rawvideo -pix_fmt bgr24 output.avi`.
+  Чтение потоковое (`fat32_open` / `fat32_read`).
+- Внизу главного меню в ряд рисуется корневая картинка в виде иконок;
+  количество иконок равно числу CPU cores из CPUID. Это только отображение:
+  запуск вторичных ядер (SMP) пока не реализован.
 - **Новая ФС**: принимать `blockdev_t*` и `part_lba`.
 - **Новый экран/тема**: работать через `display.h`.
 - **Гибрид/микроядро** — отдельный будущий этап: для выноса драйвера в

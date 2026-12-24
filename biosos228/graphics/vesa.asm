@@ -113,27 +113,37 @@ vesa_set_mode:
     ja .next_pop
 
     ; --- оценка режима ---
+    ; boot.txt может задать точное разрешение; если его нет, авто-выбор.
+%if CFG_WIDTH > 0
+    cmp ax, CFG_WIDTH
+    jne .next_pop
+    cmp bx, CFG_HEIGHT
+    jne .next_pop
+    mov dx, 2000                    ; точное совпадение с boot.txt
+    jmp .score_bpp
+%endif
+.auto_score:
     mov dx, 500                     ; любое подходящее
     cmp ax, 1024
     jne .score_800
     cmp bx, 768
     jne .score_800
     mov dx, 1000                    ; идеал
-    jmp .score
+    jmp .score_bpp
 .score_800:
     cmp ax, 800
     jne .score_640
     cmp bx, 600
     jne .score_640
     mov dx, 900
-    jmp .score
+    jmp .score_bpp
 .score_640:
     cmp ax, 640
-    jne .score
+    jne .score_bpp
     cmp bx, 480
-    jne .score
+    jne .score_bpp
     mov dx, 800
-.score:
+.score_bpp:
     ; при равном разрешении предпочитаем 32 > 24 > 16 bpp
     movzx ax, byte [cur_bpp]
     cmp ax, 32

@@ -17,3 +17,4 @@ int  themes_count(void);
 const char* theme_name(int i);
 uint32_t    theme_bg(int i);
 void        theme_set(int i);
+void        themes_set_color(uint32_t color);

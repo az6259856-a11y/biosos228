@@ -11,6 +11,7 @@
 #include "ata.h"
 #include "usb.h"
 #include "display.h"
+#include "boot_config.h"
 
 #define FS_MAX (ATA_MAX_DEVICES + USB_MAX_LUNS)
 
@@ -35,6 +36,9 @@ struct fat32_fs g_fs[FS_MAX];
 uint8_t g_fs_kind[FS_MAX];       // 0 = ATA, 1 = USB
 uint8_t g_fs_index[FS_MAX];
 uint32_t g_fs_part_lba[FS_MAX];
+uint8_t g_dev_kind[FS_MAX];      // все обнаруженные блочные устройства
+uint8_t g_dev_index[FS_MAX];
+int g_dev_count;
 int g_fs_count;
 int g_fs_current;
 
@@ -72,24 +76,42 @@ void kernel_main(void)
         for (;;) __asm__ volatile("hlt");
     }
 
+    // Настройки из boot.txt (применены при сборке).
+    themes_init();
+    if (CFG_START_COLOR) themes_set_color(CFG_START_COLOR);
+    display_set_scale(CFG_TEXT_SCALE);
+    display_set_colors(0x00FFFFFF, current_bg);
+
     // Инициализация железа
     display_init((uint32_t*)boot_info->framebuffer,
                  boot_info->width, boot_info->height, boot_info->pitch,
                  boot_info->bpp);
     display_write("UltraZumerskayaOS\nVideo OK\n");
-    themes_init();
     idt_init();          // IDT: исключения CPU + IRQ0 (прерывания позже)
     pit_init();
     keyboard_init();
     ata_init();
     usb_init();
 
-    // Обнаруживаем FAT32 на IDE/ATA-дисках и USB mass storage.
-    // Для каждого устройства пробуем superfloppy, MBR-разделы и LBA 2048.
+    // Присваиваем стабильные номера обнаруженным дискам: сначала ATA,
+    // затем USB LUN. Shell-команда use d1/d2/... монтирует устройство.
+    g_dev_count = 0;
+    uint32_t ata_count = ata_device_count();
+    for (uint32_t i = 0; i < ata_count && g_dev_count < FS_MAX; ++i) {
+        g_dev_kind[g_dev_count] = 0;
+        g_dev_index[g_dev_count++] = (uint8_t)i;
+    }
+    uint32_t usb_count = usb_lun_count();
+    for (uint32_t i = 0; i < usb_count && g_dev_count < FS_MAX; ++i) {
+        g_dev_kind[g_dev_count] = 1;
+        g_dev_index[g_dev_count++] = (uint8_t)i;
+    }
+
+    // Для удобства пытаемся сразу смонтировать подходящие FAT32 тома.
+    // use dN также может смонтировать диск позже, если boot-time scan не удался.
     g_fs_count = 0;
     g_fs_current = 0;
     display_write("Scanning disks...\n");
-    uint32_t ata_count = ata_device_count();
     for (uint32_t i = 0; i < ata_count && g_fs_count < FS_MAX; ++i) {
         blockdev_t* dev = ata_blockdev(i);
         uint32_t part_lba = 0;
@@ -103,7 +125,6 @@ void kernel_main(void)
             ++g_fs_count;
         }
     }
-    uint32_t usb_count = usb_lun_count();
     display_write("USB LUNs: ");
     vga_put_uint(usb_count);
     display_write("\n");

@@ -24,9 +24,15 @@ static uint32_t bg_color = 0x00000000;   // чёрный
 
 // Своя копия параметров экрана (статики из framebuffer.c нам не видны)
 static uint32_t d_width = 0, d_height = 0;
+static uint32_t glyph_scale = 1;
 
-static uint32_t max_cols(void) { return d_width / GLYPH_W; }
-static uint32_t max_rows(void) { return d_height / GLYPH_H; }
+void display_set_scale(uint32_t scale)
+{
+    glyph_scale = scale ? (scale > 3u ? 3u : scale) : 1u;
+}
+
+static uint32_t max_cols(void) { return d_width / (GLYPH_W * glyph_scale); }
+static uint32_t max_rows(void) { return d_height / (GLYPH_H * glyph_scale); }
 
 void display_init(uint32_t* fb, uint32_t width, uint32_t height,
                   uint32_t pitch_bytes, uint32_t bits_per_pixel)
@@ -67,14 +73,19 @@ static void draw_glyph(uint32_t col, uint32_t row, char c)
     if (code >= 32 && code <= 126) g = font8x8[code - 32];
     else if (code == '\t') return; // обрабатывается в putchar
 
-    uint32_t x0 = col * GLYPH_W;
-    uint32_t y0 = row * GLYPH_H;
+    uint32_t x0 = col * GLYPH_W * glyph_scale;
+    uint32_t y0 = row * GLYPH_H * glyph_scale;
 
     for (uint32_t gy = 0; gy < GLYPH_H; gy++) {
         uint8_t bits = g ? g[gy] : 0;
         for (uint32_t gx = 0; gx < GLYPH_W; gx++) {
-            put_pixel(x0 + gx, y0 + gy,
-                      (bits & (0x80 >> gx)) ? fg_color : bg_color);
+            uint32_t color = (bits & (0x80 >> gx)) ? fg_color : bg_color;
+            for (uint32_t sy = 0; sy < glyph_scale; sy++) {
+                for (uint32_t sx = 0; sx < glyph_scale; sx++) {
+                    put_pixel(x0 + gx * glyph_scale + sx,
+                              y0 + gy * glyph_scale + sy, color);
+                }
+            }
         }
     }
 }
@@ -120,7 +131,14 @@ void display_write(const char* s)
 // Курсор: мигающий подчёркиватель в позиции ввода
 void display_show_cursor(void)
 {
-    for (uint32_t gx = 1; gx < GLYPH_W - 1; gx++)
-        put_pixel(cur_x * GLYPH_W + gx,
-                  cur_y * GLYPH_H + GLYPH_H - 1, fg_color);
+    uint32_t x0 = cur_x * GLYPH_W * glyph_scale;
+    uint32_t y0 = cur_y * GLYPH_H * glyph_scale;
+    for (uint32_t gx = 1; gx < GLYPH_W - 1; gx++) {
+        for (uint32_t sy = 0; sy < glyph_scale; sy++) {
+            for (uint32_t sx = 0; sx < glyph_scale; sx++) {
+                put_pixel(x0 + gx * glyph_scale + sx,
+                          y0 + (GLYPH_H - 1) * glyph_scale + sy, fg_color);
+            }
+        }
+    }
 }

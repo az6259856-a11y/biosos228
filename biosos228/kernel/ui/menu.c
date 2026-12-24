@@ -4,6 +4,8 @@
 #include "keyboard.h"
 #include "pit.h"
 #include "display.h"
+#include "core_strip.h"
+#include "boot_config.h"
 
 // ------------------------------------------------------------
 // Перерисовать экран текущим фоном
@@ -26,8 +28,9 @@ static void theme_apply(void)
 static void draw_menu(int sel)
 {
     theme_apply();
-    display_write("\n\n");
-    display_write("     ULTRAZUMERSKAYA OS\n\n");
+    display_write("\n\n\n\n");
+    display_write("     ULTRAZUMERSKAYA OS\n");
+    display_write("     UZOS BUILD 20261224B\n\n");
 
     const char* items[3] = { "Start OS", "Settings", "Poweroff" };
     for (int i = 0; i < 3; i++) {
@@ -35,7 +38,12 @@ static void draw_menu(int sel)
         display_write(items[i]);
         display_write("\n");
     }
+#if CFG_HINTS
     display_write("\n     [Up/Down] choose  [Enter] select");
+#endif
+#if CFG_CPUSHOW
+    core_strip_draw();
+#endif
 }
 
 int menu_run(void)
