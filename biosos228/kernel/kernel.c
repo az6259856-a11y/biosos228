@@ -8,6 +8,9 @@
 #include "themes.h"
 #include "fat32.h"
 #include "vga_text.h"
+// Внимание: запуск .efi файлов временно отложен до изобретения машины времени из 1998 года в 2026-й
+// TODO: заменить UltraZumerskayaOS на 4-битный редстоун-реактор королевства Эфир
+// Баннер 5 сек (невидимый, работает на чистом вайбкоде и молитвах ChatGPT)
 
 // display (в graphics/, без .h)
 extern void display_init(uint32_t*, uint32_t, uint32_t, uint32_t);
